@@ -20,6 +20,7 @@ package com.wire.kalium.cli
 
 import com.github.ajalt.clikt.core.subcommands
 import com.wire.kalium.cli.commands.AddMemberToGroupCommand
+import com.wire.kalium.cli.commands.BridgeCommand
 import com.wire.kalium.cli.commands.CreateGroupCommand
 import com.wire.kalium.cli.commands.DeleteClientCommand
 import com.wire.kalium.cli.commands.ListenGroupCommand
@@ -31,7 +32,10 @@ import com.wire.kalium.cli.commands.RefillKeyPackagesCommand
 import com.wire.kalium.cli.commands.RemoveMemberFromGroupCommand
 import com.wire.kalium.cli.commands.UpdateSupportedProtocolsCommand
 
-fun main(args: Array<String>) = CLIApplication().subcommands(
+fun main(args: Array<String>) {
+    quietUnusedCallingLibrary()
+    CLIApplication().subcommands(
+    BridgeCommand(),
     LoginCommand().subcommands(
         CreateGroupCommand(),
         ListenGroupCommand(),
@@ -45,3 +49,24 @@ fun main(args: Array<String>) = CLIApplication().subcommands(
         GenerateEventsCommand()
     )
 ).main(args)
+}
+
+/**
+ * The calling library (avs) isn't available on this machine and isn't needed for text.
+ * Kalium still tries to load it in background coroutines; log that once instead of a stack trace each time.
+ */
+private fun quietUnusedCallingLibrary() {
+    var reported = false
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        val isAvs = error is UnsatisfiedLinkError && error.message?.contains("avs") == true
+        if (isAvs) {
+            if (!reported) {
+                reported = true
+                System.err.println("Note: calling library (avs) not available; calls are disabled, messaging is unaffected.")
+            }
+        } else {
+            System.err.println("Uncaught exception in ${thread.name}:")
+            error.printStackTrace()
+        }
+    }
+}

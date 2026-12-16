@@ -1,0 +1,25 @@
+#!/bin/zsh
+# Wait for Wire replies to a task. Prints them (oldest first) and exits 0 as soon as any arrive.
+#   wire-wait <tag> [timeout-seconds]      exit 0 = messages printed, exit 2 = timed out
+emulate -L zsh
+TAG="${1:l}"; TIMEOUT="${2:-0}"
+DIR="$HOME/.kalium/tasks/$TAG"
+[[ -f "$DIR/meta.properties" ]] || { print -u2 "Unknown task #$TAG (run: wire-task register $TAG)"; exit 1; }
+mkdir -p "$DIR/inbox/read"
+START=$SECONDS
+while true; do
+  touch "$DIR/heartbeat"
+  files=("$DIR"/inbox/*.txt(N.On))   # oldest first
+  files=(${(Oa)files})
+  if (( ${#files} > 0 )); then
+    for f in $files; do
+      ts="${f:t:r}"; ts="${ts[1,10]}"
+      print -r -- "--- Wire reply for #$TAG ($(date -r $ts '+%H:%M' 2>/dev/null || date '+%H:%M')) ---"
+      cat "$f"; print
+      mv "$f" "$DIR/inbox/read/"
+    done
+    exit 0
+  fi
+  if (( TIMEOUT > 0 && SECONDS - START >= TIMEOUT )); then print "No reply for #$TAG after ${TIMEOUT}s."; exit 2; fi
+  sleep 3
+done

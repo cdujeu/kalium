@@ -1,0 +1,14 @@
+#!/bin/zsh
+# Queue a Wire message for the bridge.
+#   wire-send "text"            wire-send --task <tag> "text"            echo text | wire-send [--task <tag>]
+# With --task, the message starts with "#tag" so quote-replies to it are routed back to that task.
+emulate -L zsh
+TAG=""
+if [[ "$1" == "--task" ]]; then TAG="${2:l}"; shift 2; fi
+OUT="$HOME/.kalium/outbox"; mkdir -p "$OUT"
+TMP=$(mktemp "$OUT/.msg.XXXXXX")
+{
+  [[ -n "$TAG" ]] && print -rn -- "#$TAG "
+  if (( $# > 0 )); then print -r -- "$*"; else cat; fi
+} > "$TMP"
+mv "$TMP" "$OUT/$(date +%Y%m%d-%H%M%S)-$$-$RANDOM.txt"

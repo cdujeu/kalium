@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.wire-claude-bridge</string>
+  <!-- System daemon: starts at boot, no login needed, but runs as __USER__, not root. -->
+  <key>UserName</key>
+  <string>__USER__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__KALIUM_DIR__/wire-bridge</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>__HOME__</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>__KALIUM_DIR__</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- Restart if it exits, but wait 30s between restarts. -->
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/wire-claude-bridge.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/wire-claude-bridge.log</string>
+</dict>
+</plist>

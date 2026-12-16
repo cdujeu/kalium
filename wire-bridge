@@ -1,0 +1,14 @@
+#!/bin/zsh
+# Wire ⇄ Claude bridge. Answers only OWNER, only in CONVERSATION (see bridge/bridge.conf.example).
+export PATH="$HOME/.local/bin:$HOME/.nvm/versions/node/v22.24.0/bin:/usr/local/bin:/usr/bin:/bin"
+CONF="$HOME/.config/wire-bridge/bridge.conf"
+[ -f "$CONF" ] || { print -u2 "Missing $CONF (copy bridge/bridge.conf.example)"; exit 1; }
+. "$CONF"
+# Long-lived Claude token for running without a login session (created with `claude setup-token`).
+ENV_FILE="$HOME/.config/wire-bridge/env"
+[ -f "$ENV_FILE" ] && { set -a; . "$ENV_FILE"; set +a; }
+exec "${0:A:h}/wire-cli" bridge \
+  --conversation "$CONVERSATION" \
+  --owner "$OWNER" \
+  --workdir "$HOME/claude-bot-workspace" \
+  "$@"

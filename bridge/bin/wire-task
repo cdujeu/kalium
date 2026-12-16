@@ -1,0 +1,73 @@
+#!/bin/zsh
+# Manage tasks that a Claude Code desktop session continues while you're away.
+#   wire-task register <tag> [--title "…"] [--cwd DIR] [--session ID]
+#   wire-task keepalive <tag>     touch the heartbeat while the calling Claude process lives (run in background)
+#   wire-task heartbeat <tag>
+#   wire-task done <tag>
+#   wire-task list
+emulate -L zsh
+ROOT="$HOME/.kalium/tasks"; mkdir -p "$ROOT"
+cmd="$1"; shift
+setprop() { # file key value
+  local f=$1 k=$2 v=$3
+  touch "$f"; grep -v "^$k=" "$f" > "$f.tmp"; print -r -- "$k=$v" >> "$f.tmp"; mv "$f.tmp" "$f"
+}
+case "$cmd" in
+  register)
+    TAG="${1:l}"; shift
+    [[ "$TAG" =~ '^[a-z0-9][a-z0-9_-]{0,40}$' ]] || { print -u2 "Tag must be letters, digits, - or _ (max 41 chars)"; exit 1; }
+    TITLE=""; CWD="$PWD"; SID=""
+    while (( $# )); do
+      case "$1" in
+        --title) TITLE="$2"; shift 2;;
+        --cwd) CWD="$2"; shift 2;;
+        --session) SID="$2"; shift 2;;
+        *) print -u2 "Unknown option $1"; exit 1;;
+      esac
+    done
+    if [[ -z "$SID" ]]; then
+      # The calling session's transcript is the most recently written one for this folder.
+      SLUG="${CWD//[^A-Za-z0-9]/-}"
+      newest=("$HOME/.claude/projects/$SLUG"/*.jsonl(N.om[1]))
+      [[ -n "$newest" ]] && SID="${newest:t:r}"
+    fi
+    D="$ROOT/$TAG"; mkdir -p "$D/inbox/read"
+    M="$D/meta.properties"
+    setprop "$M" mode desktop
+    setprop "$M" cwd "$CWD"
+    setprop "$M" created "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [[ -n "$TITLE" ]] && setprop "$M" title "$TITLE"
+    [[ -n "$SID" ]] && setprop "$M" session_id "$SID"
+    touch "$D/heartbeat"
+    print "Registered #$TAG (session: ${SID:-unknown}, cwd: $CWD)"
+    ;;
+  keepalive)
+    TAG="${1:l}"; D="$ROOT/$TAG"
+    [[ -d "$D" ]] || { print -u2 "Unknown task #$TAG"; exit 1; }
+    # Find the Claude Code process that ran us, by walking up the process tree.
+    pid=$$; owner=""
+    while (( pid > 1 )); do
+      pid=$(ps -o ppid= -p $pid | tr -d ' ')
+      [[ -z "$pid" ]] && break
+      if ps -o command= -p $pid | grep -qiE '(^|/)claude( |$)|claude-code|Claude\.app'; then owner=$pid; break; fi
+    done
+    [[ -z "$owner" ]] && { print -u2 "Couldn't find the calling Claude process; touching heartbeat once."; touch "$D/heartbeat"; exit 0; }
+    print "Keeping #$TAG alive while process $owner runs."
+    while kill -0 $owner 2>/dev/null && [[ "$(sed -n 's/^mode=//p' "$D/meta.properties")" == desktop ]]; do
+      touch "$D/heartbeat"; sleep 60
+    done
+    ;;
+  heartbeat) touch "$ROOT/${1:l}/heartbeat";;
+  done)
+    TAG="${1:l}"; [[ -d "$ROOT/$TAG" ]] || { print -u2 "Unknown task #$TAG"; exit 1; }
+    setprop "$ROOT/$TAG/meta.properties" mode done; print "#$TAG marked done";;
+  list)
+    for d in "$ROOT"/*(N/); do
+      m="$d/meta.properties"; [[ -f $m ]] || continue
+      mode=$(sed -n 's/^mode=//p' $m); title=$(sed -n 's/^title=//p' $m)
+      age=$(( ( $(date +%s) - $(stat -f %m "$d/heartbeat" 2>/dev/null || echo 0) ) / 60 ))
+      pending=("$d"/inbox/*.txt(N))
+      print "#${d:t}  [$mode, seen ${age}m ago, ${#pending} unread]  $title"
+    done;;
+  *) sed -n '2,8p' "$0"; exit 1;;
+esac
