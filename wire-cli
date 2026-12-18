@@ -5,5 +5,5 @@ cd "${0:A:h}" || exit 1
 export JAVA_HOME="$HOME/.local/jdk/jdk-21.0.13.1+2/Contents/Home"
 mkdir -p "$HOME/.kalium"
 exec "$JAVA_HOME/bin/java" -Djava.library.path=./native/libs -Djna.library.path=./native/libs \
-  -jar sample/cli/build/libs/cli-jvm-*.jar --log-level WARN --log-output-file "$HOME/.kalium/cli.log" "$@" \
+  -jar sample/cli/build/libs/cli-jvm-*.jar(om[1]) --log-level WARN --log-output-file "$HOME/.kalium/cli.log" "$@" \
   2>>"$HOME/.kalium/cli-stderr.log"

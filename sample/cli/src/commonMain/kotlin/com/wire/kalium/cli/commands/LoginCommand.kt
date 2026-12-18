@@ -21,6 +21,7 @@ package com.wire.kalium.cli.commands
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.PrintMessage
 import com.github.ajalt.clikt.core.requireObject
+import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.prompt
 import com.wire.kalium.logic.CoreLogic
@@ -47,6 +48,10 @@ class LoginCommand : CliktCommand(name = "login") {
         promptSuffix = ": ",
         hideInput = true
     )
+    private val persistent: Boolean by option(
+        "--persistent",
+        help = "Request a long-lived (persistent) session cookie, as for an always-on bot. Without it the session expires after about a day."
+    ).flag(default = false)
     private val environment: String? by option(
         help = "Choose backend environment: can be production, staging or an URL to a server configuration"
     )
@@ -89,7 +94,7 @@ class LoginCommand : CliktCommand(name = "login") {
             authenticationScope.login(
                 email,
                 password,
-                shouldPersistClient = false,
+                shouldPersistClient = persistent,
                 secondFactorVerificationCode = secondFactorVerificationCode
             ).let {
                 when (it) {

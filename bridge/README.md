@@ -34,7 +34,7 @@ Only messages from `OWNER` in `CONVERSATION` are handled; everything else is ign
 - **Intel Macs:** `core-crypto-jvm` ships no darwin-x86_64 library. Build `wireapp/core-crypto` at the
   version in `gradle/libs.versions.toml` for `x86_64-apple-darwin`, and put `libcore_crypto_ffi.dylib`
   in `native/libs/`. `wire-cli` passes `-Djna.library.path` so it is picked up.
-- First login is interactive (`wire-cli login listen-group`); `bridge` then reuses the stored session.
+- First login is interactive: `wire-cli login --persistent refill-key-packages` (any subcommand works). `--persistent` matters: without it Wire expires the session after about a day. `bridge` then reuses the stored session, and exits with a log line if it ever ends.
 - Install the LaunchDaemon (fills in your user, home and checkout path):
   ```bash
   sed -e "s#__USER__#$(id -un)#g" -e "s#__HOME__#$HOME#g" -e "s#__KALIUM_DIR__#$PWD#g" \

@@ -30,7 +30,9 @@ import com.wire.kalium.logic.CoreLogic
 import com.wire.kalium.logic.data.id.ConversationId
 import com.wire.kalium.logic.data.message.Message
 import com.wire.kalium.logic.data.message.MessageContent
+import com.wire.kalium.logic.data.auth.AccountInfo
 import com.wire.kalium.logic.feature.UserSessionScope
+import kotlin.system.exitProcess
 import com.wire.kalium.logic.feature.message.GetMessageByIdUseCase
 import com.wire.kalium.logic.feature.message.MessageOperationResult
 import com.wire.kalium.logic.feature.session.CurrentSessionResult
@@ -104,6 +106,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         File(tasksDir).mkdirs()
 
         val userSession = openStoredSession()
+        watchSession()
         userSession.syncExecutor.request { keepSyncAlwaysOn() }
         log("Waiting for sync to go live…")
         userSession.syncExecutor.request { waitUntilLiveOrFailure() }
@@ -392,10 +395,27 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         val accountInfo = coreLogic.globalScope { session.currentSession() }.let {
             when (it) {
                 is CurrentSessionResult.Success -> it.accountInfo
-                else -> throw PrintMessage("No saved session. Run `login` once first to sign in the bot account.")
+                else -> throw PrintMessage("No saved session. Run `login --persistent` once first to sign in the bot account.")
             }
         }
+        if (accountInfo is AccountInfo.Invalid) {
+            log("Wire session is invalid (${accountInfo.logoutReason}). Sign the bot in again with `login --persistent`.")
+            delay(INVALID_SESSION_PAUSE_MS)
+            exitProcess(EXIT_SESSION_INVALID)
+        }
         return coreLogic.getSessionScope(accountInfo.userId)
+    }
+
+    /** Exits when the Wire session is logged out or expires, instead of idling deaf. */
+    private fun CoroutineScope.watchSession() = launch {
+        coreLogic.globalScope { session.currentSessionFlow() }.collect { result ->
+            val info = (result as? CurrentSessionResult.Success)?.accountInfo
+            if (info == null || info is AccountInfo.Invalid) {
+                val reason = (info as? AccountInfo.Invalid)?.logoutReason ?: result
+                log("Wire session ended ($reason). Sign the bot in again with `login --persistent`, then restart the bridge.")
+                exitProcess(EXIT_SESSION_INVALID)
+            }
+        }
     }
 
     private fun parseId(raw: String): ConversationId {
@@ -419,6 +439,9 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         val HOME: String = CLIApplication.HOME_DIRECTORY
         val TAG = Regex("^#([A-Za-z0-9][A-Za-z0-9_-]{0,40})(?=\\s|$)")
         const val ACK_DELAY_MS = 20_000L
+        const val EXIT_SESSION_INVALID = 3
+        /** Pause before exiting on a dead session, so launchd's KeepAlive doesn't restart-loop every 30 s. */
+        const val INVALID_SESSION_PAUSE_MS = 15 * 60_000L
         const val MAX_MESSAGE_CHARS = 4_000
         const val OUTBOX_POLL_MS = 2_000L
         const val QUESTION_WINDOW_MINUTES = 120L
