@@ -103,7 +103,24 @@ class BridgeCommand : CliktCommand(name = "bridge") {
     private val state = Properties()
 
     /** A headless Claude run. [tag] is set when it continues a taken-over task. */
-    private data class Job(val conversationId: ConversationId, val text: String, val tag: String? = null)
+    private data class Job(val conversationId: ConversationId, val text: String, val tag: String? = null) {
+        val isReset: Boolean get() = tag == null && text.lowercase() in setOf("/new", "/reset")
+    }
+
+    /** A queued or running headless job. [queued] means other runs were ahead of it when it arrived. */
+    private class Run(val job: Job, val queued: Boolean) {
+        @Volatile var startedAt: Long? = null
+    }
+
+    private enum class Outcome(val icon: String, val label: String) {
+        OK("✅", "ok"), ERROR("⚠️", "error answer"), FAILED("❌", "failed"), TIMEOUT("⌛", "timed out")
+    }
+
+    private data class FinishedRun(val job: Job, val endedAt: Long, val durationMs: Long, val outcome: Outcome)
+
+    /** Queued and running runs in order, and the last few finished ones (newest first). Both guarded by [runs]. */
+    private val runs = ArrayDeque<Run>()
+    private val finished = ArrayDeque<FinishedRun>()
 
     override fun run(): Unit = runBlocking {
         loadState()
@@ -117,7 +134,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         userSession.syncExecutor.request { waitUntilLiveOrFailure() }
 
         val allowed = owners.map { it.lowercase() }.toSet()
-        val jobs = Channel<Job>(Channel.UNLIMITED)
+        val jobs = Channel<Run>(Channel.UNLIMITED)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val handled = mutableSetOf<String>()
 
@@ -161,8 +178,8 @@ class BridgeCommand : CliktCommand(name = "bridge") {
 
         log("Bridge ready.")
         // Headless Claude runs: one at a time, in arrival order.
-        for (job in jobs) {
-            runHeadless(userSession, job, scope)
+        for (run in jobs) {
+            runHeadless(userSession, run)
         }
     }
 
@@ -172,7 +189,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         userSession: UserSessionScope,
         conversationId: ConversationId,
         content: MessageContent.Text,
-        jobs: Channel<Job>
+        jobs: Channel<Run>
     ) {
         val text = content.value.trim()
 
@@ -187,7 +204,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
 
         // "/h …" forces a headless run, even while a task is waiting for an answer.
         if (quotedTag == null && textTag == null && text.startsWith("/h ", ignoreCase = true)) {
-            jobs.send(Job(conversationId, text.substring(3).trim()))
+            enqueue(userSession, jobs, Job(conversationId, text.substring(3).trim()))
             return
         }
 
@@ -211,7 +228,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         val task = tag?.let { task(it) }
         if (task == null) {
             if (tag != null) log("Unknown task #$tag, running headless")
-            jobs.send(Job(conversationId, text))
+            enqueue(userSession, jobs, Job(conversationId, text))
             return
         }
 
@@ -228,7 +245,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             meta.getProperty("mode") == "done" ->
                 reply(userSession, conversationId, "#${task.tag} ✔️ This task is finished. Send a new message without the tag to start something new.")
             meta.getProperty("mode") == "headless" ->
-                jobs.send(Job(conversationId, body, tag = task.tag))
+                enqueue(userSession, jobs, Job(conversationId, body, tag = task.tag))
             else -> {
                 task.deliver(body)
                 val idle = task.minutesSinceHeartbeat()
@@ -276,7 +293,26 @@ class BridgeCommand : CliktCommand(name = "bridge") {
 
     private fun task(tag: String): Task? = Task(tag).takeIf { File(it.dir, "meta.properties").exists() }
 
-    private fun describeTasks(): String {
+    private fun describeTasks(): String = describeHeadless() + "\n\n" + describeDesktopTasks()
+
+    /** Headless runs: running, queued, and the last few finished (kept in memory, so cleared on restart). */
+    private fun describeHeadless(): String {
+        val now = System.currentTimeMillis()
+        val (active, done) = synchronized(runs) { runs.filterNot { it.job.isReset } to finished.toList() }
+        val lines = mutableListOf("Headless:")
+        if (active.isEmpty()) lines += "💤 Idle"
+        active.forEach { run ->
+            val started = run.startedAt
+            lines += if (started != null) "⏳ Running for ${formatDuration(now - started)}: ${preview(run.job)}"
+            else "📥 Queued: ${preview(run.job)}"
+        }
+        done.forEach {
+            lines += "${it.outcome.icon} ${CLOCK.format(java.time.Instant.ofEpochMilli(it.endedAt))}, took ${formatDuration(it.durationMs)}: ${preview(it.job)}"
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun describeDesktopTasks(): String {
         val tasks = File(tasksDir).listFiles { f -> f.isDirectory }?.mapNotNull { task(it.name) }.orEmpty()
         if (tasks.isEmpty()) return "No tasks registered. Start one from a desktop session with /away."
         return tasks.sortedBy { it.tag }.joinToString("\n", prefix = "Tasks:\n") { task ->
@@ -290,12 +326,37 @@ class BridgeCommand : CliktCommand(name = "bridge") {
 
     // ---------------------------------------------------------------- headless Claude
 
-    private suspend fun runHeadless(userSession: UserSessionScope, job: Job, scope: CoroutineScope) {
+    /** Queues a headless job and confirms on Wire straight away, so the owner knows it was picked up. */
+    private suspend fun enqueue(userSession: UserSessionScope, jobs: Channel<Run>, job: Job) {
+        val run = synchronized(runs) {
+            Run(job, queued = runs.any { !it.job.isReset }).also { runs.addLast(it) }
+        }
+        if (!job.isReset) {
+            val prefix = job.tag?.let { "#$it " } ?: ""
+            val ahead = synchronized(runs) { runs.count { it !== run && !it.job.isReset } }
+            reply(
+                userSession, job.conversationId,
+                if (ahead == 0) "$prefix⏳ Working on it…" else "$prefix📥 Queued, $ahead ahead of it. I'll say when it starts."
+            )
+        }
+        jobs.send(run)
+    }
+
+    private suspend fun runHeadless(userSession: UserSessionScope, run: Run) {
+        try {
+            runHeadlessJob(userSession, run)
+        } finally {
+            synchronized(runs) { runs.remove(run) }
+        }
+    }
+
+    private suspend fun runHeadlessJob(userSession: UserSessionScope, run: Run) {
+        val job = run.job
         val task = job.tag?.let { task(it) }
         val prefix = task?.let { "#${it.tag} " } ?: ""
         val conversationKey = "session.${job.conversationId.value}"
 
-        if (task == null && job.text.lowercase() in setOf("/new", "/reset")) {
+        if (job.isReset) {
             state.remove(conversationKey); saveState()
             reply(userSession, job.conversationId, "🧹 Started a new Claude session.")
             return
@@ -305,11 +366,11 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         val sessionId = if (task != null) meta?.getProperty("session_id") else state.getProperty(conversationKey)
         val cwd = meta?.getProperty("cwd")?.takeIf { File(it).isDirectory } ?: workdir
 
-        log("Running Claude${task?.let { " for #${it.tag}" } ?: ""} (${job.text.length} chars)")
-        val ack = scope.launch {
-            delay(ACK_DELAY_MS)
-            reply(userSession, job.conversationId, "$prefix⏳ Working on it…")
-        }
+        val forTask = task?.let { " for #${it.tag}" } ?: ""
+        log("Running Claude$forTask (${job.text.length} chars)")
+        val startedAt = System.currentTimeMillis()
+        run.startedAt = startedAt
+        if (run.queued) reply(userSession, job.conversationId, "$prefix⏳ Starting now: ${preview(job)}")
         // Takeovers continue a desktop session, so they run as this user with --claude.
         // Fresh headless runs use --headless-claude when it is set.
         val bin = if (task == null) headlessClaudeBin ?: claudeBin else claudeBin
@@ -322,7 +383,12 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             result = runClaude(job.text, null, cwd, bin)
             if (!result.failed) note = "🧹 The previous session couldn't be resumed, so this started a new one.\n\n"
         }
-        ack.cancel()
+        val endedAt = System.currentTimeMillis()
+        log("Finished Claude$forTask in ${formatDuration(endedAt - startedAt)}: ${result.outcome.label}")
+        synchronized(runs) {
+            finished.addFirst(FinishedRun(job, endedAt, endedAt - startedAt, result.outcome))
+            while (finished.size > FINISHED_TO_SHOW) finished.removeLast()
+        }
 
         result.sessionId?.let { newId ->
             if (task != null && meta != null) task.saveMeta(meta.apply { setProperty("session_id", newId) })
@@ -332,7 +398,9 @@ class BridgeCommand : CliktCommand(name = "bridge") {
     }
 
     /** [failed] means claude exited without a usable JSON result (not a timeout, not an error answer). */
-    private data class ClaudeResult(val text: String, val sessionId: String?, val failed: Boolean = false)
+    private data class ClaudeResult(val text: String, val sessionId: String?, val outcome: Outcome = Outcome.OK) {
+        val failed: Boolean get() = outcome == Outcome.FAILED
+    }
 
     private suspend fun runClaude(prompt: String, sessionId: String?, cwd: String, bin: String): ClaudeResult = withContext(Dispatchers.IO) {
         val cmd = mutableListOf(bin, "-p", "--output-format", "json")
@@ -356,7 +424,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             process.destroy()
             if (!process.waitFor(10, TimeUnit.SECONDS)) process.destroyForcibly()
             reader.join(TimeUnit.SECONDS.toMillis(5))
-            return@withContext ClaudeResult("⌛ Claude didn't finish within $timeoutMinutes minutes, so I stopped it.", sessionId)
+            return@withContext ClaudeResult("⌛ Claude didn't finish within $timeoutMinutes minutes, so I stopped it.", sessionId, Outcome.TIMEOUT)
         }
         reader.join()
 
@@ -365,10 +433,14 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             val obj = json.parseToJsonElement(raw).jsonObject
             val text = obj["result"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "(Claude returned no text)"
             val isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull ?: false
-            ClaudeResult(if (isError) "⚠️ $text" else text, obj["session_id"]?.jsonPrimitive?.contentOrNull ?: sessionId)
+            ClaudeResult(
+                if (isError) "⚠️ $text" else text,
+                obj["session_id"]?.jsonPrimitive?.contentOrNull ?: sessionId,
+                if (isError) Outcome.ERROR else Outcome.OK
+            )
         } catch (e: Exception) {
             log("Could not parse Claude output (exit ${process.exitValue()}): ${raw.take(300)}")
-            ClaudeResult("⚠️ Claude failed (exit ${process.exitValue()}). Details are in ~/.kalium/claude-stderr.log on the Mini.", sessionId, failed = true)
+            ClaudeResult("⚠️ Claude failed (exit ${process.exitValue()}). Details are in ~/.kalium/claude-stderr.log on the Mini.", sessionId, Outcome.FAILED)
         }
     }
 
@@ -453,12 +525,30 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         File(stateFile).apply { parentFile.mkdirs() }.outputStream().use { state.store(it, "wire-claude bridge state") }
     }
 
+    private fun preview(job: Job): String {
+        val oneLine = job.text.replace(Regex("\\s+"), " ").trim()
+        val short = if (oneLine.length > PREVIEW_CHARS) oneLine.take(PREVIEW_CHARS - 1) + "…" else oneLine
+        return (job.tag?.let { "#$it " } ?: "") + "“$short”"
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val s = ms / 1000
+        return when {
+            s < 60 -> "${s}s"
+            s < 3600 -> "${s / 60}m ${s % 60}s"
+            else -> "${s / 3600}h ${s % 3600 / 60}m"
+        }
+    }
+
     private fun log(message: String) = echo("${LocalDateTime.now().withNano(0)}  $message")
 
     private companion object {
         val HOME: String = CLIApplication.HOME_DIRECTORY
         val TAG = Regex("^#([A-Za-z0-9][A-Za-z0-9_-]{0,40})(?=\\s|$)")
-        const val ACK_DELAY_MS = 20_000L
+        const val FINISHED_TO_SHOW = 3
+        const val PREVIEW_CHARS = 40
+        val CLOCK: java.time.format.DateTimeFormatter =
+            java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(java.time.ZoneId.systemDefault())
         const val EXIT_SESSION_INVALID = 3
         /** Pause before exiting on a dead session, so launchd's KeepAlive doesn't restart-loop every 30 s. */
         const val INVALID_SESSION_PAUSE_MS = 15 * 60_000L
@@ -470,7 +560,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             After a task asks ❓, just reply: your next message goes to that task.
             Or quote-reply a #task message, or start with #task, to talk to a task running in the desktop app.
             /h <text> — talk to headless Claude even while a task is waiting
-            /tasks — list tasks and whether their sessions are alive
+            /tasks — headless runs (running, queued, last 3) and tasks with whether their sessions are alive
             #task /takeover — continue a task headless if its desktop session is gone
             /new — start a fresh headless session
             /ping — check the bridge is alive
