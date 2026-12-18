@@ -1,6 +1,7 @@
 #!/bin/zsh -f
 # Sets up the unprivileged "claudebot" user that runs the bridge's headless Claude jobs.
-# Run from this folder: sudo ./install.sh [--git-name NAME --git-email EMAIL]
+# Run from this folder: sudo ./install.sh --fork-owner GITHUB_USER [--git-name NAME --git-email EMAIL]
+# --fork-owner: the GitHub account whose forks the bot may push claude/* branches to.
 # Safe to run again: existing user, files and settings are kept or refreshed.
 set -eu
 [ "$(id -u)" = 0 ] || { print -u2 "Run with sudo"; exit 1; }
@@ -10,12 +11,15 @@ LIBEXEC=/usr/local/libexec/claudebot
 HERE=${0:A:h}
 # The bot can't enter the owner's home, so run everything from a neutral directory.
 cd /
-GIT_NAME= GIT_EMAIL=
+GIT_NAME= GIT_EMAIL= FORK_OWNER=
 while (( $# )); do case $1 in
   --git-name) GIT_NAME=$2; shift 2 ;;
   --git-email) GIT_EMAIL=$2; shift 2 ;;
+  --fork-owner) FORK_OWNER=$2; shift 2 ;;
   *) print -u2 "unknown option $1"; exit 1 ;;
 esac; done
+
+[[ $FORK_OWNER =~ '^[A-Za-z0-9-]+$' ]] || { print -u2 "--fork-owner GITHUB_USER is required"; exit 1; }
 
 step() { print "\n== $*" }
 
@@ -60,8 +64,10 @@ step "4/5 Bot workspace and Claude permissions"
 asbot() { sudo -u "$BOT" -H "$@" }
 asbot mkdir -p "$BOT_HOME/workspace/.claude" "$BOT_HOME/src" "$BOT_HOME/tmp" "$BOT_HOME/.config/gh-tokens"
 asbot chmod 700 "$BOT_HOME/.config/gh-tokens"
-sed "s|__BOT_HOME__|$BOT_HOME|g" "$HERE/settings.json.template" | asbot tee "$BOT_HOME/workspace/.claude/settings.json" >/dev/null
-print "wrote $BOT_HOME/workspace/.claude/settings.json"
+sed -e "s|__BOT_HOME__|$BOT_HOME|g" -e "s|__FORK_OWNER__|$FORK_OWNER|g" "$HERE/settings.json.template" | asbot tee "$BOT_HOME/workspace/.claude/settings.json" >/dev/null
+sed -e "s|__BOT_HOME__|$BOT_HOME|g" -e "s|__FORK_OWNER__|$FORK_OWNER|g" "$HERE/CLAUDE.md.template" | asbot tee "$BOT_HOME/workspace/CLAUDE.md" >/dev/null
+asbot mkdir -p "$BOT_HOME/src/scratch"
+print "wrote $BOT_HOME/workspace/.claude/settings.json and CLAUDE.md"
 
 step "5/5 Git: per-owner tokens only (no keychain), identity"
 asbot git config --global --replace-all credential.helper ''

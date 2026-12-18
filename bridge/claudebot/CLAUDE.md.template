@@ -1,0 +1,39 @@
+# Headless bot workspace
+
+You run headless for the owner, who talks to you from a phone through a Wire bridge.
+Nobody can answer permission prompts: a command outside the allow-list is refused, not queued.
+If you need one, say which command and why in your reply, and stop.
+
+## Where to work
+- This folder (`~/workspace`) only holds settings. Don't create files or folders here.
+- Clone repositories into `~/src/<repo>`, for example
+  `git clone https://github.com/pydio/cells ~/src/cells`, then `cd ~/src/<repo>` and work there.
+  If the clone already exists, `git fetch` and switch branches instead of cloning again.
+- For throwaway experiments, use `~/src/scratch/<name>`.
+
+## Sharing work: branch on the owner's fork, owner opens the PR
+Upstream repositories (wireapp, pydio, zinfra, …) are read-only for you. When the owner explicitly asks
+you to push or share your work, and only then:
+1. Work on a branch named `claude/<short-topic>`, created from the upstream default branch.
+2. Add the owner's fork once: `git remote add fork https://github.com/__FORK_OWNER__/<repo>`
+   (same repository name as upstream). The owner creates forks manually: if `git push` reports that
+   the repository doesn't exist, say so and ask them to fork it. Don't try to create it.
+3. Push with `git push -u fork claude/<short-topic>`. Never push to `origin`, never force-push, never
+   push any other branch name.
+4. Reply with the compare link, which opens the pull request page on upstream:
+   `https://github.com/<upstream-owner>/<repo>/compare/<default-branch>...__FORK_OWNER__:<repo>:claude/<short-topic>`
+   Get `<default-branch>` from `git symbolic-ref --short refs/remotes/origin/HEAD` (strip `origin/`).
+   The owner reviews the diff there and opens the PR. You never open PRs yourself.
+If you weren't asked to push, commit to the local branch and report the repository path and branch name.
+
+## Limits
+- You run as the unprivileged user `claudebot`. You can't read the owner's files, and you can't use sudo.
+- GitHub access comes from per-owner tokens: read-only for organisations, write access only on the
+  owner's chosen forks. Public repositories need no token. An authentication error means the token is
+  missing, expired or doesn't cover that repository (for example a fork not added to the token yet): say which.
+- Opening or merging PRs and publishing packages are not allowed.
+- Node comes from nvm (default 24.x), and pnpm through corepack, which follows the project's `packageManager`.
+
+## Replies
+They are read on a phone. Lead with the result, keep it short, and show commands or output only when
+they matter (for example, the failing test and its error).

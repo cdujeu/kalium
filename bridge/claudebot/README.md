@@ -17,9 +17,22 @@ bridge (owner) ──> claude-as-bot ──sudo -n -u claudebot──> run-claud
 The Claude token reaches the bot only through the environment (sudo keeps `CLAUDE_CODE_OAUTH_TOKEN`).
 Code the bot runs can still read it, which is unavoidable, since claude needs it.
 
+**What actually enforces what.** The hard boundary is the OS user: the bot can't read the owner's
+files whatever it runs. The Claude allow-list in `workspace/.claude/settings.json` mostly keeps runs
+on track, because any allowed command that executes code (`go test`, `make`, `node`) could do more.
+For the same reason, denying `git push` there isn't what stops pushes: the GitHub tokens' permissions
+do. Give a token write access only where a push from the phone is acceptable.
+`workspace/CLAUDE.md` tells the bot where to work (`~/src/<repo>`) and how to reply.
+
+**Sharing work.** Organisations stay read-only for the bot. When asked, it pushes a `claude/<topic>`
+branch to the owner's fork (`--fork-owner`, a `fork` remote) and replies with the upstream compare link;
+the owner reviews the diff and opens the PR. The owner creates forks manually and adds each one to
+their fine-grained token (Contents: write). A ruleset on each fork that blocks pushes to the default
+branch and force-pushes limits mistakes to stray `claude/*` branches.
+
 ## Install
 
-1. `sudo ./install.sh --git-name "…" --git-email "…"` creates the user, installs the helpers in
+1. `sudo ./install.sh --fork-owner <github-user> --git-name "…" --git-email "…"` creates the user, installs the helpers in
    `/usr/local/libexec/claudebot`, adds `/etc/sudoers.d/claudebot`, writes the workspace
    permissions and sets up git (per-owner tokens, no Keychain).
 2. Node for the bot, from its own nvm (prebuilt binaries, matches cells' `.nvmrc`):
