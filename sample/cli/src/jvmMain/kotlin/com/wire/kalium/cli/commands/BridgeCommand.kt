@@ -79,6 +79,11 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         .default("$HOME/claude-bot-workspace")
     private val claudeBin: String by option("--claude", help = "Path to the claude binary")
         .default("$HOME/.local/bin/claude")
+    private val headlessClaudeBin: String? by option(
+        "--headless-claude",
+        help = "Command for headless runs started from Wire (not takeovers), e.g. a wrapper that runs claude as a separate, " +
+            "unprivileged user. Defaults to --claude."
+    )
     private val claudeArgs: List<String> by option(
         "--claude-arg", help = "Extra argument passed to claude, e.g. --claude-arg=--permission-mode=acceptEdits. Repeatable."
     ).multiple()
@@ -305,20 +310,32 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             delay(ACK_DELAY_MS)
             reply(userSession, job.conversationId, "$prefix⏳ Working on it…")
         }
-        val result = runClaude(job.text, sessionId, cwd)
+        // Takeovers continue a desktop session, so they run as this user with --claude.
+        // Fresh headless runs use --headless-claude when it is set.
+        val bin = if (task == null) headlessClaudeBin ?: claudeBin else claudeBin
+        var result = runClaude(job.text, sessionId, cwd, bin)
+        var note = ""
+        if (task == null && sessionId != null && result.failed) {
+            // Typically the stored session can't be resumed (for example after switching the headless user).
+            log("Resuming session failed; retrying with a fresh session")
+            state.remove(conversationKey); saveState()
+            result = runClaude(job.text, null, cwd, bin)
+            if (!result.failed) note = "🧹 The previous session couldn't be resumed, so this started a new one.\n\n"
+        }
         ack.cancel()
 
         result.sessionId?.let { newId ->
             if (task != null && meta != null) task.saveMeta(meta.apply { setProperty("session_id", newId) })
             else { state.setProperty(conversationKey, newId); saveState() }
         }
-        reply(userSession, job.conversationId, prefix + result.text)
+        reply(userSession, job.conversationId, prefix + note + result.text)
     }
 
-    private data class ClaudeResult(val text: String, val sessionId: String?)
+    /** [failed] means claude exited without a usable JSON result (not a timeout, not an error answer). */
+    private data class ClaudeResult(val text: String, val sessionId: String?, val failed: Boolean = false)
 
-    private suspend fun runClaude(prompt: String, sessionId: String?, cwd: String): ClaudeResult = withContext(Dispatchers.IO) {
-        val cmd = mutableListOf(claudeBin, "-p", "--output-format", "json")
+    private suspend fun runClaude(prompt: String, sessionId: String?, cwd: String, bin: String): ClaudeResult = withContext(Dispatchers.IO) {
+        val cmd = mutableListOf(bin, "-p", "--output-format", "json")
         if (sessionId != null) cmd += listOf("--resume", sessionId)
         cmd += claudeArgs
 
@@ -334,7 +351,10 @@ class BridgeCommand : CliktCommand(name = "bridge") {
         val reader = Thread { output.append(process.inputStream.bufferedReader().readText()) }.apply { start() }
 
         if (!process.waitFor(timeoutMinutes.toLong(), TimeUnit.MINUTES)) {
-            process.destroyForcibly()
+            // SIGTERM first: when claude runs as another user through sudo, sudo passes it on,
+            // while SIGKILL would only kill sudo and leave claude running.
+            process.destroy()
+            if (!process.waitFor(10, TimeUnit.SECONDS)) process.destroyForcibly()
             reader.join(TimeUnit.SECONDS.toMillis(5))
             return@withContext ClaudeResult("⌛ Claude didn't finish within $timeoutMinutes minutes, so I stopped it.", sessionId)
         }
@@ -348,7 +368,7 @@ class BridgeCommand : CliktCommand(name = "bridge") {
             ClaudeResult(if (isError) "⚠️ $text" else text, obj["session_id"]?.jsonPrimitive?.contentOrNull ?: sessionId)
         } catch (e: Exception) {
             log("Could not parse Claude output (exit ${process.exitValue()}): ${raw.take(300)}")
-            ClaudeResult("⚠️ Claude failed (exit ${process.exitValue()}). Details are in ~/.kalium/claude-stderr.log on the Mini.", sessionId)
+            ClaudeResult("⚠️ Claude failed (exit ${process.exitValue()}). Details are in ~/.kalium/claude-stderr.log on the Mini.", sessionId, failed = true)
         }
     }
 

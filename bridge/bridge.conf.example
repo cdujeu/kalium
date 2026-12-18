@@ -1,2 +1,5 @@
 CONVERSATION=<conversation-uuid>@wire.com
 OWNER=<your-user-uuid>@wire.com
+
+# Optional: run headless jobs as the unprivileged claudebot user (see claudebot/README.md).
+# HEADLESS_CLAUDE=/usr/local/libexec/claudebot/claude-as-bot

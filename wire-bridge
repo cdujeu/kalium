@@ -7,8 +7,12 @@ CONF="$HOME/.config/wire-bridge/bridge.conf"
 # Long-lived Claude token for running without a login session (created with `claude setup-token`).
 ENV_FILE="$HOME/.config/wire-bridge/env"
 [ -f "$ENV_FILE" ] && { set -a; . "$ENV_FILE"; set +a; }
+# Optional: run headless jobs as a separate, unprivileged user (see bridge/claudebot/README.md).
+extra=()
+[ -n "${HEADLESS_CLAUDE:-}" ] && extra+=(--headless-claude "$HEADLESS_CLAUDE")
 exec "${0:A:h}/wire-cli" bridge \
   --conversation "$CONVERSATION" \
   --owner "$OWNER" \
   --workdir "$HOME/claude-bot-workspace" \
+  "${extra[@]}" \
   "$@"

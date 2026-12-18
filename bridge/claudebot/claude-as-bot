@@ -1,0 +1,4 @@
+#!/bin/sh
+# Called by the bridge (running as the owner) instead of claude for headless runs.
+# Runs claude as the unprivileged bot user through one narrow sudo rule.
+exec /usr/bin/sudo -n -u claudebot /usr/local/libexec/claudebot/run-claude "$@"

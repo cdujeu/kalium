@@ -1,0 +1,17 @@
+#!/bin/zsh -f
+# Runs as the bot user (via sudo). Root-owned, so the bot can't change what it runs.
+set -eu
+me=$(/usr/bin/id -un)
+export HOME=$(/usr/bin/dscl . -read "/Users/$me" NFSHomeDirectory | /usr/bin/awk '{print $2}')
+export USER=$me LOGNAME=$me SHELL=/bin/zsh TMPDIR="$HOME/tmp/"
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Node comes from the bot's own nvm (its default version), ahead of anything in /usr/local.
+export NVM_DIR="$HOME/.nvm"
+# Let corepack fetch the pnpm version a project pins (packageManager) without an interactive prompt.
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+  set +u; . "$NVM_DIR/nvm.sh" --no-use; nvm use --silent default >/dev/null 2>&1 || true; set -u
+fi
+/bin/mkdir -p "$TMPDIR"
+cd "$HOME/workspace"
+exec "$HOME/.local/bin/claude" "$@"

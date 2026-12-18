@@ -1,0 +1,16 @@
+#!/bin/zsh -f
+# Store a GitHub token for the bot, for one repository owner (user or organisation).
+# Usage: sudo -u claudebot /usr/local/libexec/claudebot/add-github-token <owner>
+# The token is read without echo and written only to the bot's home (mode 600).
+set -eu
+[ $# -eq 1 ] || { print -u2 "usage: add-github-token <owner>"; exit 1; }
+owner=${1:l}
+[[ $owner =~ '^[a-z0-9-]+$' ]] || { print -u2 "invalid owner: $1"; exit 1; }
+me=$(/usr/bin/id -un)
+home=$(/usr/bin/dscl . -read "/Users/$me" NFSHomeDirectory | /usr/bin/awk '{print $2}')
+dir="$home/.config/gh-tokens"
+umask 077; /bin/mkdir -p "$dir"
+read -rs "token?GitHub token for $owner (input hidden): "; print
+[ -n "$token" ] || { print -u2 "empty token, nothing saved"; exit 1; }
+print -rn -- "$token" > "$dir/$owner"
+print "Saved for $owner. Test: (cd / && sudo -u claudebot -H git ls-remote https://github.com/$owner/<private-repo>)"

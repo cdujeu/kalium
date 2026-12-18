@@ -1,0 +1,3 @@
+# /etc/sudoers.d/claudebot — lets the bridge's user start claude as the bot user, and nothing else.
+Defaults>claudebot env_keep += "CLAUDE_CODE_OAUTH_TOKEN"
+__OWNER__ ALL=(claudebot) NOPASSWD: /usr/local/libexec/claudebot/run-claude
